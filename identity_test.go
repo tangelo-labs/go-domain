@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"runtime"
@@ -67,6 +68,8 @@ func TestIDNew(t *testing.T) {
 
 func TestSetIDGenerator(t *testing.T) {
 	t.Run("GIVEN a generator setter function", func(t *testing.T) {
+		t.Cleanup(func() { domain.SetIDGenerator(domain.ULIDGenerator) })
+
 		t.Run("WHEN defining an UUID algorithm THEN generated ids have uuid format", func(t *testing.T) {
 			domain.SetIDGenerator(domain.UUIDGenerator)
 
@@ -203,6 +206,81 @@ func TestIDMarshalingJSON(t *testing.T) {
 	})
 }
 
+func TestIDMarshalingJSONEdgeCases(t *testing.T) {
+	t.Run("GIVEN an ID with characters that require escaping WHEN json round-tripping THEN the original value is kept", func(t *testing.T) {
+		id := domain.ID("a\x00ñ\"b\\c")
+
+		data, err := json.Marshal(id)
+		require.NoError(t, err)
+		require.True(t, json.Valid(data))
+
+		var back domain.ID
+
+		require.NoError(t, json.Unmarshal(data, &back))
+		require.Equal(t, id, back)
+	})
+
+	t.Run("GIVEN a JSON null WHEN unmarshaling into an ID THEN the ID is left unchanged", func(t *testing.T) {
+		var payload struct {
+			ID domain.ID `json:"id"`
+		}
+
+		require.NoError(t, json.Unmarshal([]byte(`{"id":null}`), &payload))
+		require.True(t, payload.ID.IsEmpty())
+
+		payload.ID = "keep"
+		require.NoError(t, json.Unmarshal([]byte(`{"id":null}`), &payload))
+		require.Equal(t, domain.ID("keep"), payload.ID)
+	})
+
+	t.Run("GIVEN a JSON value that is not a string WHEN unmarshaling into an ID THEN an error is returned", func(t *testing.T) {
+		var id domain.ID
+
+		require.Error(t, json.Unmarshal([]byte(`123`), &id))
+	})
+}
+
+func TestIDsFromStrings(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []string
+		want domain.IDs
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "empty", in: []string{}, want: domain.IDs{}},
+		{name: "values", in: []string{"a", "b", "a"}, want: domain.IDs{"a", "b", "a"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, domain.IDsFromStrings(tt.in))
+		})
+	}
+}
+
+func TestIDs_Strings(t *testing.T) {
+	tests := []struct {
+		name string
+		in   domain.IDs
+		want []string
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "empty", in: domain.IDs{}, want: []string{}},
+		{name: "values", in: domain.IDs{"a", "b", "a"}, want: []string{"a", "b", "a"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.in.Strings())
+		})
+	}
+
+	t.Run("round trip with IDsFromStrings", func(t *testing.T) {
+		ss := []string{"x", "y"}
+		require.Equal(t, ss, domain.IDsFromStrings(ss).Strings())
+	})
+}
+
 func TestIDs_Contains(t *testing.T) {
 	tests := []struct {
 		ids      domain.IDs
@@ -286,6 +364,24 @@ func TestIDs_Subtract(t *testing.T) {
 			want:  []domain.ID{"a", "b", "c", "d"},
 		},
 		{
+			name:  "{} sub {a} = {}",
+			left:  []domain.ID{},
+			right: []domain.ID{"a"},
+			want:  []domain.ID{},
+		},
+		{
+			name:  "nil sub {a} = nil",
+			left:  nil,
+			right: []domain.ID{"a"},
+			want:  nil,
+		},
+		{
+			name:  "{a,b} sub nil = {a,b}",
+			left:  []domain.ID{"a", "b"},
+			right: nil,
+			want:  []domain.ID{"a", "b"},
+		},
+		{
 			name:  "{e} sub {a,b,c,d} = {e}",
 			left:  []domain.ID{"e"},
 			right: []domain.ID{"a", "b", "c", "d"},
@@ -300,4 +396,13 @@ func TestIDs_Subtract(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("GIVEN an empty subtrahend WHEN modifying the result THEN the original list is untouched", func(t *testing.T) {
+		left := domain.IDs{"a", "b"}
+
+		got := left.Subtract(nil)
+		got[0] = "z"
+
+		require.Equal(t, domain.IDs{"a", "b"}, left)
+	})
 }

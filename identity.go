@@ -1,34 +1,9 @@
 package domain
 
 import (
-	"crypto/rand"
-	"fmt"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
-	"github.com/oklog/ulid/v2"
+	"bytes"
+	"encoding/json"
 )
-
-// ULIDGenerator is the default ID generator function that uses ULID algorithm.
-var ULIDGenerator = func() ID {
-	return ID(ulid.MustNew(ulid.Timestamp(time.Now()), rand.Reader).String())
-}
-
-// UUIDGenerator is an ID generator function that uses UUID algorithm.
-var UUIDGenerator = func() ID {
-	return ID(uuid.New().String())
-}
-
-var idGenerator = ULIDGenerator
-
-// SetIDGenerator sets the ID generator function. Call this function before
-// using any of the ID generating functions, preferably in an init() function.
-//
-// By default, the ULID algorithm is used.
-func SetIDGenerator(fn func() ID) {
-	idGenerator = fn
-}
 
 // ID defines a globally unique identifier for an Entity.
 type ID string
@@ -62,13 +37,21 @@ func (id *ID) UnmarshalBinary(data []byte) error {
 
 // MarshalJSON encodes this ID as JSON.
 func (id ID) MarshalJSON() ([]byte, error) {
-	return []byte(fmt.Sprintf("%q", id)), nil
+	return json.Marshal(string(id))
 }
 
-// UnmarshalJSON decodes this ID back from JSON.
-func (id *ID) UnmarshalJSON(bytes []byte) error {
-	s := string(bytes)
-	s = strings.Trim(s, "\"")
+// UnmarshalJSON decodes this ID back from JSON. A JSON null leaves the ID
+// unchanged.
+func (id *ID) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(data, []byte("null")) {
+		return nil
+	}
+
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+
 	*id = ID(s)
 
 	return nil
@@ -91,7 +74,22 @@ func (id ID) String() string {
 	return string(id)
 }
 
-// IDs a convenience definition for dealing with collection of IDs in memory.
+// IDsFromStrings converts a slice of strings into a list of IDs. A nil slice
+// results in a nil list.
+func IDsFromStrings(ss []string) IDs {
+	if ss == nil {
+		return nil
+	}
+
+	out := make([]ID, len(ss))
+	for i := range ss {
+		out[i] = ID(ss[i])
+	}
+
+	return out
+}
+
+// IDs a convenience definition for dealing with a collection of IDs in memory.
 type IDs []ID
 
 // Contains whether this list contains the specified ID.
@@ -106,24 +104,24 @@ func (ids IDs) Contains(id ID) bool {
 }
 
 // Subtract returns a new list in which the provided list is subtracted from the
-// current list. Examples:
+// current list. The result never shares memory with the current list, and a
+// nil list results in a nil list. Examples:
 //
 // * {} Subtract {} = {}.
 // * {a,b,c,d,d} Subtract {b,d} = {a,c}.
 // * {a,b,c,d} Subtract {} = {a,b,c,d}.
 // * {a,b,c,d} Subtract {e} = {a,b,c,d}.
 func (ids IDs) Subtract(others IDs) IDs {
-	if len(others) == 0 {
-		return ids
+	if ids == nil {
+		return nil
 	}
 
-	m := make(map[ID]bool, len(others))
+	m := make(map[ID]struct{}, len(others))
 	for i := range others {
-		m[others[i]] = false
+		m[others[i]] = struct{}{}
 	}
 
-	diff := make([]ID, 0)
-	j := 0
+	diff := make([]ID, 0, len(ids))
 
 	for i := range ids {
 		if _, ok := m[ids[i]]; ok {
@@ -131,8 +129,22 @@ func (ids IDs) Subtract(others IDs) IDs {
 		}
 
 		diff = append(diff, ids[i])
-		j++
 	}
 
 	return diff
+}
+
+// Strings converts this list of IDs into a slice of strings. A nil list
+// results in a nil slice.
+func (ids IDs) Strings() []string {
+	if ids == nil {
+		return nil
+	}
+
+	out := make([]string, len(ids))
+	for i := range ids {
+		out[i] = string(ids[i])
+	}
+
+	return out
 }
